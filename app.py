@@ -92,68 +92,73 @@ def clean_and_prepare_data(df):
             st.warning("Could not find department data in file")
             return None
         
+        st.write("**DEBUG: Found departments at rows:**", dept_rows)
+        
         # Process each department
         prepared_data = []
         for dept, row_idx in dept_rows.items():
-            row_values = df.iloc[row_idx].values
+            row_values = list(df.iloc[row_idx].values)
+            
+            st.write(f"**DEBUG: {dept} raw values (first 30):**")
+            st.write(row_values[:30])
+            
             row_dict = {'Department': dept}
             
-            # Convert all values to numeric, handling commas and dots
-            numeric_values = []
-            for v in row_values:
-                try:
-                    if pd.isna(v) or v == '' or v is None:
-                        numeric_values.append(np.nan)
-                    elif isinstance(v, str):
-                        # Remove commas and convert
-                        clean_val = str(v).replace(',', '').replace('.', '', str(v).count('.') - 1)
-                        numeric_values.append(float(clean_val))
-                    else:
-                        numeric_values.append(float(v))
-                except (ValueError, AttributeError):
-                    numeric_values.append(np.nan)
-            
-            # Find baseline (first numeric value that's reasonable)
-            baseline_idx = -1
-            for i, v in enumerate(numeric_values):
-                if pd.notna(v) and 1 < v < 500:  # Baseline should be reasonable range
-                    baseline_idx = i
-                    row_dict['Baseline'] = v
+            # Find department name position
+            dept_pos = -1
+            for i, v in enumerate(row_values):
+                if dept in str(v):
+                    dept_pos = i
                     break
             
-            if baseline_idx == -1:
-                # If not found, use first numeric value
-                for i, v in enumerate(numeric_values):
-                    if pd.notna(v):
-                        baseline_idx = i
-                        row_dict['Baseline'] = v
-                        break
+            st.write(f"**DEBUG: {dept} found at position {dept_pos}**")
             
-            # Extract monthly data starting after baseline
-            if baseline_idx >= 0:
-                # Get values after baseline
-                energy_values = numeric_values[baseline_idx + 1:]
+            # Extract values after department name
+            if dept_pos >= 0:
+                values_after_dept = row_values[dept_pos + 1:]
                 
-                # Try to distribute 24 values (4 types * 6 months) sequentially
-                month_idx = 0
-                val_idx = 0
-                
-                while month_idx < len(DEFAULT_MONTHS) and val_idx < len(energy_values):
-                    month = DEFAULT_MONTHS[month_idx]
-                    
-                    # Extract 4 energy types for this month
-                    for energy_type in ENERGY_TYPES:
-                        col_name = f'{month}_{energy_type}'
-                        if val_idx < len(energy_values):
-                            v = energy_values[val_idx]
-                            row_dict[col_name] = v if pd.notna(v) else 0
-                            val_idx += 1
+                # Convert to numeric
+                numeric_values = []
+                for v in values_after_dept:
+                    try:
+                        if pd.isna(v) or v == '' or v is None:
+                            numeric_values.append(np.nan)
+                        elif isinstance(v, str):
+                            clean_val = str(v).replace(',', '.') if ',' in str(v) else str(v)
+                            numeric_values.append(float(clean_val))
                         else:
-                            row_dict[col_name] = 0
+                            numeric_values.append(float(v))
+                    except (ValueError, AttributeError):
+                        numeric_values.append(np.nan)
+                
+                st.write(f"**DEBUG: {dept} numeric values: {numeric_values[:30]}**")
+                
+                # First value should be Baseline
+                if len(numeric_values) > 0 and pd.notna(numeric_values[0]):
+                    row_dict['Baseline'] = numeric_values[0]
+                    energy_values = numeric_values[1:]
                     
-                    month_idx += 1
+                    st.write(f"**DEBUG: {dept} Baseline={row_dict['Baseline']}, energy values count={len(energy_values)}**")
+                    
+                    # Distribute values: Electric, Coal, Gas, Diesel for each month
+                    month_idx = 0
+                    val_idx = 0
+                    
+                    while month_idx < len(DEFAULT_MONTHS) and val_idx < len(energy_values):
+                        month = DEFAULT_MONTHS[month_idx]
+                        
+                        for energy_type in ENERGY_TYPES:
+                            col_name = f'{month}_{energy_type}'
+                            if val_idx < len(energy_values):
+                                v = energy_values[val_idx]
+                                row_dict[col_name] = v if pd.notna(v) else 0
+                                val_idx += 1
+                            else:
+                                row_dict[col_name] = 0
+                        
+                        month_idx += 1
             
-            # Ensure all months/energy types exist
+            # Ensure all columns exist
             for month in DEFAULT_MONTHS:
                 for energy_type in ENERGY_TYPES:
                     col_name = f'{month}_{energy_type}'
@@ -178,10 +183,13 @@ if uploaded_file is not None:
     if df is not None:
         st.success(f"✅ File uploaded successfully: {uploaded_file.name}")
         
+        st.markdown("---")
+        st.subheader("🔍 **DATA ANALYSIS - CHECK THIS FIRST**")
+        
         # Show raw data preview for debugging
-        with st.expander("📋 Raw Data Preview (for debugging)"):
-            st.write("**First 15 rows of raw file:**")
-            st.dataframe(df.head(15), use_container_width=True)
+        with st.expander("📋 Raw Data Preview (Full)", expanded=True):
+            st.write("**Entire file preview:**")
+            st.dataframe(df, use_container_width=True)
         
         # Prepare data
         data = clean_and_prepare_data(df)
@@ -190,8 +198,10 @@ if uploaded_file is not None:
             st.markdown("---")
             
             # Show processed data
-            with st.expander("🔍 Processed Data Preview"):
+            with st.expander("✅ Processed Data Preview", expanded=True):
                 st.dataframe(data, use_container_width=True)
+            
+            st.markdown("---")
             
             # Tabs for different views
             tab1, tab2, tab3, tab4, tab5 = st.tabs([
