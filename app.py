@@ -70,6 +70,7 @@ def parse_uploaded_file(file):
         if file.name.endswith('.csv'):
             df = pd.read_csv(file)
         else:
+            # Read without header to preserve structure
             df = pd.read_excel(file, header=None)
         return df
     except Exception as e:
@@ -97,59 +98,77 @@ def clean_and_prepare_data(df):
             row_values = df.iloc[row_idx].values
             row_dict = {'Department': dept}
             
-            # Convert values, skip non-numeric
+            # Convert all values to numeric, handling commas and dots
             numeric_values = []
             for v in row_values:
                 try:
-                    if pd.isna(v) or v == '':
-                        numeric_values.append(0)
+                    if pd.isna(v) or v == '' or v is None:
+                        numeric_values.append(np.nan)
                     elif isinstance(v, str):
-                        # Try to convert string to float
-                        numeric_values.append(float(v.replace(',', '.')))
+                        # Remove commas and convert
+                        clean_val = str(v).replace(',', '').replace('.', '', str(v).count('.') - 1)
+                        numeric_values.append(float(clean_val))
                     else:
                         numeric_values.append(float(v))
-                except:
-                    numeric_values.append(0)
+                except (ValueError, AttributeError):
+                    numeric_values.append(np.nan)
             
-            # First numeric value is usually Baseline (after department name)
-            idx_offset = 0
+            # Find baseline (first numeric value that's reasonable)
+            baseline_idx = -1
             for i, v in enumerate(numeric_values):
-                if v > 0:  # First non-zero numeric value
+                if pd.notna(v) and 1 < v < 500:  # Baseline should be reasonable range
+                    baseline_idx = i
                     row_dict['Baseline'] = v
-                    idx_offset = i + 1
                     break
             
-            # Extract monthly energy data
-            # Structure: [Baseline, Electric_Jan, Coal_Jan, Gas_Jan, Diesel_Jan, Electric_Feb, ...]
-            remaining_values = numeric_values[idx_offset:]
+            if baseline_idx == -1:
+                # If not found, use first numeric value
+                for i, v in enumerate(numeric_values):
+                    if pd.notna(v):
+                        baseline_idx = i
+                        row_dict['Baseline'] = v
+                        break
             
-            month_idx = 0
-            value_idx = 0
-            while month_idx < len(DEFAULT_MONTHS) and value_idx < len(remaining_values):
-                month = DEFAULT_MONTHS[month_idx]
+            # Extract monthly data starting after baseline
+            if baseline_idx >= 0:
+                # Get values after baseline
+                energy_values = numeric_values[baseline_idx + 1:]
                 
-                # Try to extract 4 energy types for this month
-                for energy_type in ENERGY_TYPES:
-                    if value_idx < len(remaining_values):
+                # Try to distribute 24 values (4 types * 6 months) sequentially
+                month_idx = 0
+                val_idx = 0
+                
+                while month_idx < len(DEFAULT_MONTHS) and val_idx < len(energy_values):
+                    month = DEFAULT_MONTHS[month_idx]
+                    
+                    # Extract 4 energy types for this month
+                    for energy_type in ENERGY_TYPES:
                         col_name = f'{month}_{energy_type}'
-                        row_dict[col_name] = remaining_values[value_idx] if remaining_values[value_idx] != 0 else 0
-                        value_idx += 1
-                    else:
-                        row_dict[f'{month}_{energy_type}'] = 0
-                
-                month_idx += 1
+                        if val_idx < len(energy_values):
+                            v = energy_values[val_idx]
+                            row_dict[col_name] = v if pd.notna(v) else 0
+                            val_idx += 1
+                        else:
+                            row_dict[col_name] = 0
+                    
+                    month_idx += 1
             
-            # Fill remaining months with zeros if data is incomplete
-            for m in range(month_idx, len(DEFAULT_MONTHS)):
+            # Ensure all months/energy types exist
+            for month in DEFAULT_MONTHS:
                 for energy_type in ENERGY_TYPES:
-                    row_dict[f'{DEFAULT_MONTHS[m]}_{energy_type}'] = 0
+                    col_name = f'{month}_{energy_type}'
+                    if col_name not in row_dict:
+                        row_dict[col_name] = 0
             
             prepared_data.append(row_dict)
         
-        return pd.DataFrame(prepared_data)
+        result_df = pd.DataFrame(prepared_data)
+        return result_df
     
     except Exception as e:
         st.error(f"Error processing data: {str(e)}")
+        import traceback
+        st.error(traceback.format_exc())
         return None
 
 # Main content
@@ -161,13 +180,18 @@ if uploaded_file is not None:
         
         # Show raw data preview for debugging
         with st.expander("📋 Raw Data Preview (for debugging)"):
-            st.dataframe(df.head(10))
+            st.write("**First 15 rows of raw file:**")
+            st.dataframe(df.head(15), use_container_width=True)
         
         # Prepare data
         data = clean_and_prepare_data(df)
         
         if data is not None and not data.empty:
             st.markdown("---")
+            
+            # Show processed data
+            with st.expander("🔍 Processed Data Preview"):
+                st.dataframe(data, use_container_width=True)
             
             # Tabs for different views
             tab1, tab2, tab3, tab4, tab5 = st.tabs([
@@ -388,33 +412,37 @@ if uploaded_file is not None:
                 with col1:
                     st.markdown("### Overall Energy Mix")
                     
-                    fig_pie = px.pie(
-                        values=list(energy_totals.values()),
-                        names=list(energy_totals.keys()),
-                        title='Energy Type Distribution (All Departments, Jan-Jun 2026)',
-                        color_discrete_map={
-                            'Electric': '#1f77b4',
-                            'Coal': '#2ca02c',
-                            'Gas': '#ff7f0e',
-                            'Diesel': '#d62728'
-                        }
-                    )
-                    st.plotly_chart(fig_pie, use_container_width=True)
+                    if energy_totals:
+                        fig_pie = px.pie(
+                            values=list(energy_totals.values()),
+                            names=list(energy_totals.keys()),
+                            title='Energy Type Distribution (All Departments, Jan-Jun 2026)',
+                            color_discrete_map={
+                                'Electric': '#1f77b4',
+                                'Coal': '#2ca02c',
+                                'Gas': '#ff7f0e',
+                                'Diesel': '#d62728'
+                            }
+                        )
+                        st.plotly_chart(fig_pie, use_container_width=True)
+                    else:
+                        st.warning("No energy data to display")
                 
                 with col2:
                     st.markdown("### Energy Type Summary")
                     
-                    summary_data = []
-                    for energy_type, total in sorted(energy_totals.items(), key=lambda x: x[1], reverse=True):
-                        percentage = (total / sum(energy_totals.values())) * 100
-                        summary_data.append({
-                            'Energy Type': energy_type,
-                            'Total (TOE)': f"{total:.2f}",
-                            'Percentage': f"{percentage:.1f}%"
-                        })
-                    
-                    summary_df = pd.DataFrame(summary_data)
-                    st.dataframe(summary_df, use_container_width=True)
+                    if energy_totals:
+                        summary_data = []
+                        for energy_type, total in sorted(energy_totals.items(), key=lambda x: x[1], reverse=True):
+                            percentage = (total / sum(energy_totals.values())) * 100
+                            summary_data.append({
+                                'Energy Type': energy_type,
+                                'Total (TOE)': f"{total:.2f}",
+                                'Percentage': f"{percentage:.1f}%"
+                            })
+                        
+                        summary_df = pd.DataFrame(summary_data)
+                        st.dataframe(summary_df, use_container_width=True)
                 
                 st.markdown("---")
                 
