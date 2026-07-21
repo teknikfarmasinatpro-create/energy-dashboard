@@ -1,9 +1,7 @@
 import streamlit as st
 import pandas as pd
-import plotly.graph_objects as go
 import plotly.express as px
 import numpy as np
-from io import StringIO
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -72,52 +70,79 @@ def parse_uploaded_file(file):
         if file.name.endswith('.csv'):
             df = pd.read_csv(file)
         else:
-            df = pd.read_excel(file)
+            df = pd.read_excel(file, header=None)
         return df
     except Exception as e:
         st.error(f"Error reading file: {str(e)}")
         return None
 
 def clean_and_prepare_data(df):
-    """Clean and prepare data for analysis"""
+    """Clean and prepare data for analysis - handles complex Excel structure"""
     try:
-        # Find the main data section (rows with department names)
-        data_rows = []
-        baseline_col = None
-        
+        # Find rows containing department names
+        dept_rows = {}
         for idx, row in df.iterrows():
-            if any(dept in str(row.values) for dept in DEFAULT_DEPARTMENTS):
-                data_rows.append(idx)
+            for dept in DEFAULT_DEPARTMENTS:
+                if dept in str(row.values):
+                    dept_rows[dept] = idx
+                    break
         
-        if not data_rows:
+        if not dept_rows:
             st.warning("Could not find department data in file")
             return None
         
-        # Extract relevant data
+        # Process each department
         prepared_data = []
-        for idx in data_rows:
-            row = df.iloc[idx]
-            row_dict = {'Department': None, 'Baseline': None}
+        for dept, row_idx in dept_rows.items():
+            row_values = df.iloc[row_idx].values
+            row_dict = {'Department': dept}
             
-            # Find department name
-            for dept in DEFAULT_DEPARTMENTS:
-                if dept in str(row.values):
-                    row_dict['Department'] = dept
+            # Convert values, skip non-numeric
+            numeric_values = []
+            for v in row_values:
+                try:
+                    if pd.isna(v) or v == '':
+                        numeric_values.append(0)
+                    elif isinstance(v, str):
+                        # Try to convert string to float
+                        numeric_values.append(float(v.replace(',', '.')))
+                    else:
+                        numeric_values.append(float(v))
+                except:
+                    numeric_values.append(0)
+            
+            # First numeric value is usually Baseline (after department name)
+            idx_offset = 0
+            for i, v in enumerate(numeric_values):
+                if v > 0:  # First non-zero numeric value
+                    row_dict['Baseline'] = v
+                    idx_offset = i + 1
                     break
             
-            # Extract baseline and monthly values
-            values = [v for v in row.values if isinstance(v, (int, float)) and pd.notna(v)]
-            if len(values) >= 1:
-                row_dict['Baseline'] = values[0]
-            
             # Extract monthly energy data
-            if len(values) > 1:
-                for i, month in enumerate(DEFAULT_MONTHS):
-                    if len(values) > 1 + (i * 4):
-                        row_dict[f'{month}_Electric'] = values[1 + (i * 4)] if len(values) > 1 + (i * 4) else 0
-                        row_dict[f'{month}_Coal'] = values[2 + (i * 4)] if len(values) > 2 + (i * 4) else 0
-                        row_dict[f'{month}_Gas'] = values[3 + (i * 4)] if len(values) > 3 + (i * 4) else 0
-                        row_dict[f'{month}_Diesel'] = values[4 + (i * 4)] if len(values) > 4 + (i * 4) else 0
+            # Structure: [Baseline, Electric_Jan, Coal_Jan, Gas_Jan, Diesel_Jan, Electric_Feb, ...]
+            remaining_values = numeric_values[idx_offset:]
+            
+            month_idx = 0
+            value_idx = 0
+            while month_idx < len(DEFAULT_MONTHS) and value_idx < len(remaining_values):
+                month = DEFAULT_MONTHS[month_idx]
+                
+                # Try to extract 4 energy types for this month
+                for energy_type in ENERGY_TYPES:
+                    if value_idx < len(remaining_values):
+                        col_name = f'{month}_{energy_type}'
+                        row_dict[col_name] = remaining_values[value_idx] if remaining_values[value_idx] != 0 else 0
+                        value_idx += 1
+                    else:
+                        row_dict[f'{month}_{energy_type}'] = 0
+                
+                month_idx += 1
+            
+            # Fill remaining months with zeros if data is incomplete
+            for m in range(month_idx, len(DEFAULT_MONTHS)):
+                for energy_type in ENERGY_TYPES:
+                    row_dict[f'{DEFAULT_MONTHS[m]}_{energy_type}'] = 0
             
             prepared_data.append(row_dict)
         
@@ -133,6 +158,10 @@ if uploaded_file is not None:
     
     if df is not None:
         st.success(f"✅ File uploaded successfully: {uploaded_file.name}")
+        
+        # Show raw data preview for debugging
+        with st.expander("📋 Raw Data Preview (for debugging)"):
+            st.dataframe(df.head(10))
         
         # Prepare data
         data = clean_and_prepare_data(df)
